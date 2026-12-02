@@ -22,8 +22,7 @@
  * Undefined conditioning trades return quiet NaN.
  * Zero cones use the finite response's exact zero limit, not a signed policy.
  *
- * Default target fitting uses adaptation-relative Contrast Trade with exact
- * face contact (power zero denotes the infinite-power limit).
+ * Default target fitting preserves the response mean and uses exact face contact.
  * Zero power selects exact fitting. No Yf pivot is introduced.
  * None bypasses target fitting; RGB Clip independently clamps target channels.
  * gamut_fill selects exact faces instead of the rounded fit.

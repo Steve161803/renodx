@@ -1,5 +1,5 @@
 #include "./shared.h"
-#include "./test35.hlsli"
+#include "../../shaders/tonemap/psychov/test35.hlsl"
 
 float3 ApplyDisplayMap(float3 untonemapped) {
   const float peak_ratio = RENODX_PEAK_WHITE_NITS / RENODX_DIFFUSE_WHITE_NITS;
@@ -14,7 +14,7 @@ float3 ApplyDisplayMap(float3 untonemapped) {
     RENODX_TONE_MAP_SATURATION,                            // purity_scale
     1.f,                                                   // bleaching_intensity
     100.f,                                                 // clip_point
-    RENODX_TONE_MAP_HUE_RESTORE - 0.5f,                    // hue_restore
+    1.f,                                                   // hue_restore
     1.f,                                                   // adaptation_contrast
     0,                                                     // white_curve_mode
     RENODX_TONE_MAP_CONE_RESPONSE,                         // cone_response_exponent
@@ -27,7 +27,7 @@ float3 ApplyDisplayMap(float3 untonemapped) {
     renodx::tonemap::psychov::PSYCHO35_SOURCE_BOUNDARY_BT709, // source_boundary
     false,                                                 // human_gamut_conditioning
     false,                                                 // gamut_fill
-    0,                                                     // fit_mode
+    2,                                                     // fit_mode
     0.f);                                                  // fit_power
 
   return tonemapped_bt709;

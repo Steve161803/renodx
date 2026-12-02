@@ -1,5 +1,40 @@
 #include "./shared.h"
-#include "./test35.hlsli"
+#include "../../shaders/tonemap/psychov/test35.hlsl"
+
+float3 ApplyHueClip(
+    float3 source,
+    float clip_point,
+    float strength = 1.f,
+    float3 lift = float3(0.f, 0.f, 0.f),
+    float3 gain = float3(1.f, 1.f, 1.f),
+    float output_scale = 1.f) {
+  const float3 magnitude = abs(source);
+  const float3 reference = renodx::tonemap::neutwo::PerChannel(magnitude / clip_point);
+  const float reference_min = renodx::math::Min(reference);
+  const float reference_range = renodx::math::Max(reference) - reference_min;
+  const bool reference_is_neutral = reference_range == 0.f;
+
+  const float safe_reference_range = renodx::math::Select(reference_is_neutral, 1.f, reference_range);
+  float3 transferred = renodx::math::Rescale(
+      reference - reference_min,
+      0.f,
+      safe_reference_range,
+      renodx::math::Min(magnitude),
+      renodx::math::Max(magnitude));
+
+  transferred = renodx::math::CopySign(transferred, source);
+  transferred = renodx::math::Select(reference_is_neutral, source, transferred);
+  const float3 bent = lerp(source, transferred, saturate(strength));
+  const float3 original_grade = lerp(lift, gain, source) * output_scale;
+  const float3 bent_grade = lerp(lift, gain, bent) * output_scale;
+
+  const float original_y = renodx::color::y::from::BT709(original_grade);
+  const float bent_y = renodx::color::y::from::BT709(bent_grade);
+  if (original_y > 0.f && bent_y > 0.f) {
+    return bent_grade * (original_y / bent_y);
+  }
+  return original_grade;
+}
 
 float3 ApplyDisplayMap(float3 untonemapped) {
   const float peak_ratio = RENODX_PEAK_WHITE_NITS / RENODX_DIFFUSE_WHITE_NITS;
@@ -14,7 +49,7 @@ float3 ApplyDisplayMap(float3 untonemapped) {
     RENODX_TONE_MAP_SATURATION,                            // purity_scale
     1.f,                                                   // bleaching_intensity
     100.f,                                                 // clip_point
-    RENODX_TONE_MAP_HUE_RESTORE - 0.5f,                    // hue_restore
+    1.f,                                                   // hue_restore
     1.f,                                                   // adaptation_contrast
     0,                                                     // white_curve_mode
     RENODX_TONE_MAP_CONE_RESPONSE,                         // cone_response_exponent
@@ -27,7 +62,7 @@ float3 ApplyDisplayMap(float3 untonemapped) {
     renodx::tonemap::psychov::PSYCHO35_SOURCE_BOUNDARY_BT709, // source_boundary
     false,                                                 // human_gamut_conditioning
     false,                                                 // gamut_fill
-    0,                                                     // fit_mode
+    2,                                                     // fit_mode
     0.f);                                                  // fit_power
 
   return tonemapped_bt709;
@@ -41,6 +76,7 @@ float3 DisplayMap(float3 hdr_color, float3 hdr_color_tm, float3 sdr_color, float
   } else {
 	  float3 inverse_color = (sdr_color / hdr_color_tm);
 	  float3 lerp_color = lerp(hdr_color, inverse_color, saturate(RENODX_COLOR_GRADE_STRENGTH));
+    lerp_color = ApplyHueClip(lerp_color, 1.f, 0.5f);
 	  output_color = ApplyDisplayMap(lerp_color);
   }
   if (CUSTOM_FILM_GRAIN_STRENGTH != 0) {
