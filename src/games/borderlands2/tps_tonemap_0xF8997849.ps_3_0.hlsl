@@ -32,8 +32,8 @@ float4 main(PS_IN i) : COLOR
 	r0.y = DOFKernelSize.w + i.texcoord.w;
 	r0.x = i.texcoord.z;
 	r0.xy = r0.xy * 2 + -1;
-	r0.xy = r0.xy * DOFKernelSize.z;
-	r0.x = saturate(dot(r0.x, r0.x) + 0);
+    r0.xy = r0.xy * DOFKernelSize.z;
+    r0.x = r0.x = saturate(dot(r0.xy, r0.xy));
 	r0.x = -r0.x + 1;
 	r0.yz = (max(i.texcoord1.xzww, HalfResMaskRect.xxyw)).yz;
 	r1.xy = min(HalfResMaskRect.zw, r0.yz);

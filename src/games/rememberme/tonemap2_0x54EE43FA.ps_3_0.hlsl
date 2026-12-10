@@ -67,9 +67,9 @@ float4 main(PS_IN i) : COLOR
 	r1.xy = r0.w * r1.xy;
 	r1.zw = (r1.xyxy * SceneCoordinate1ScaleBias.xyxy + SceneCoordinate1ScaleBias.xywz).zw;
 	r2.xy = (r1.xyxy * UVScaleBias.xyxy + UVScaleBias.wzzw).xy;
-	r3.xy = (r1.zwzw * SceneCoordinate2ScaleBias.xyxy + SceneCoordinate2ScaleBias.wzzw).xy;
-	r3.zw = (r1.xyxy * SceneCoordinate3ScaleBias.xyxy + SceneCoordinate3ScaleBias.xywz).zw;
-	r1.zw = (r1.xyxy * DNEScreenPositionScaleBias.xyxy + DNEScreenPositionScaleBias.xywz).zw;
+    r3.xy = (r1.zwzw * SceneCoordinate2ScaleBias.xyxy + SceneCoordinate2ScaleBias.wzzw).xy;
+    r3.zw = r1.zw * SceneCoordinate3ScaleBias.xy + SceneCoordinate3ScaleBias.wz;
+    r1.zw = r1.zw * DNEScreenPositionScaleBias.xy + DNEScreenPositionScaleBias.wz;
 	r4.xy = max(r3.xy, HalfResMaskRect.xy);
 	r3.xy = min(HalfResMaskRect.zw, r4.xy);
 	r2.zw = 0;
@@ -139,7 +139,7 @@ float4 main(PS_IN i) : COLOR
 	output_color = LutWhiteClip(output_color, sdr_color, ColorGradingLUT);
 	r5.rgb = renodx::color::srgb::EncodeSafe(output_color);
 
-	r0.z = 4;
+	r0.xy = r1.zw * 4.0 + DNEImageGrainParameter.xy;
 	r1 = tex2D(DNEVignetTexture, r1.zwzw);
 	r0.z = saturate(dot(r1, DNEVignetMaskFactors));
 	r1.xyz = -r3.y + DNEVignetColor.xyz;
@@ -149,9 +149,8 @@ float4 main(PS_IN i) : COLOR
 	  o.xyz = r5.xyz * r1.xyz;
 	  output_color = renodx::color::srgb::DecodeSafe(o.rgb);	
 	  float3 film_grain = FilmGrain(output_color, i.texcoord.xy, DNEImageGrainParameter.xy);
-	  o.rgb = renodx::color::srgb::EncodeSafe(film_grain);	
-	} else {	
-	  r0.xy = r1.zw * r0.z + DNEImageGrainParameter.xy;
+	  o.rgb = renodx::color::srgb::EncodeSafe(film_grain);
+    } else {
 	  r0 = tex2D(DNEImageGrainTexture, r0);
 	  r0.x = r0.x * 2 + -1;
 	  r0.x = r0.x * ImageAdjustments1.w * (CUSTOM_FILM_GRAIN_STRENGTH * 2.f);

@@ -22,7 +22,7 @@ float4 main(float2 texcoord : TEXCOORD) : COLOR
 	if (RENODX_TONE_MAP_TYPE > 0) {
       r1.rgb = max(r1.rgb, 0);
     }
-	o.xyz = r0.x * r1.xyz;
-	o.w = r0.x;
+    o.xyz = r0.x * r1.xyz;
+    o.w = r1.w;
 	return o;
 }

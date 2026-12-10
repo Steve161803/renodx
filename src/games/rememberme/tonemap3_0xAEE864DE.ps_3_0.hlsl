@@ -59,9 +59,9 @@ float4 main(PS_IN i) : COLOR
 	r2 = r2 * 4 * CUSTOM_BLOOM;
 	// r0 = r2 * r1.y + r0;	
 	hdr_color += r2.zwy * r1.y;
-	r1.zw = AspectRatioAndInvAspectRatio.xy;
-	r1.yz = i.texcoord.xz * -r1.xz + TextureSpaceBlurOrigin.x;
-	r1.y = dot(r1.y, r1.y) + 0;
+	r1.zw = AspectRatioAndInvAspectRatio.zw;
+	r1.yz = i.texcoord.zw * -r1.zw + TextureSpaceBlurOrigin.xy;
+	r1.y = dot(r1.yz, r1.yz);
 	r1.y = 1 / sqrt(r1.y);
 	r1.y = 1 / r1.y;
 	r1.y = saturate(r1.y * 0.5);

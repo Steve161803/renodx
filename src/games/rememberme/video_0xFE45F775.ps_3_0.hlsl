@@ -50,7 +50,7 @@ float4 main(float2 texcoord : TEXCOORD) : COLOR
 	r0.x = dot(r1.xyz, 0.166666672);
 	r0.x = r0.x + 0.5;
 	r2.xyz = lerp(r1.xyz, r0.x, DNEBlur.x);
-	if (FILM_GRAIN_TYPE == 0) {
+	if (FILM_GRAIN_TYPE == 1) {
 	  o.xyz = r2.xyz;
 	  o.rgb = FilmGrain(o.rgb, texcoord.xy, DNEGrainOffset.xy);	
 	} else {
