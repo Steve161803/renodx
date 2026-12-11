@@ -22,13 +22,11 @@
 
 #define CUSTOM_RANDOM                          shader_injection.custom_random
 
-// Must be 32bit aligned
-// Should be 4x32
+// Keep this within the 16 DWORDs available in the game's tonemap root signature.
 struct ShaderInjectData {
   float peak_white_nits;
   float diffuse_white_nits;
   float graphics_white_nits;
-  float padding_color_grade;
 
   float tone_map_type;
   float tone_map_exposure;
@@ -46,9 +44,6 @@ struct ShaderInjectData {
   float custom_film_grain;
 
   float custom_random;
-  float padding1;
-  float padding2;
-  float padding3;
 };
 
 #ifndef __cplusplus

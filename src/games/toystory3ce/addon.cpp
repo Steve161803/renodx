@@ -5,6 +5,14 @@
 
 #define ImTextureID ImU64
 
+#include <atomic>
+#include <cstdint>
+#include <mutex>
+#include <optional>
+#include <shared_mutex>
+#include <span>
+#include <vector>
+
 #include <deps/imgui/imgui.h>
 #include <include/reshade.hpp>
 
@@ -12,18 +20,200 @@
 
 #include "../../mods/shader.hpp"
 #include "../../mods/swapchain.hpp"
+#include "../../utils/data.hpp"
+#include "../../utils/hash.hpp"
+#include "../../utils/mutex.hpp"
+#include "../../utils/pipeline.hpp"
 #include "../../utils/random.hpp"
 #include "../../utils/settings.hpp"
-#include "./ray/ray_blur.hpp"
+#include "../../utils/shader.hpp"
 #include "./shared.h"
 
 namespace {
 
-renodx::mods::shader::CustomShaders custom_shaders = {__ALL_CUSTOM_SHADERS};
+constexpr uint32_t TONEMAP_CONSTANT_REGISTER = 13;
+constexpr uint32_t TONEMAP_CONSTANT_SPACE = 50;
+constexpr uint32_t TONEMAP_SHADER = 0x18C4B762;
+constexpr uint32_t TONEMAP_DWORDS = sizeof(ShaderInjectData) / sizeof(uint32_t);
+static_assert(sizeof(ShaderInjectData) == 16 * sizeof(uint32_t));
+constexpr reshade::api::constant_range TONEMAP_CONSTANTS = {
+    .dx_register_index = TONEMAP_CONSTANT_REGISTER,
+    .dx_register_space = TONEMAP_CONSTANT_SPACE,
+    .count = TONEMAP_DWORDS,
+    .visibility = reshade::api::shader_stage::pixel,
+};
 
 ShaderInjectData shader_injection;
 
 float current_settings_mode = 0;
+
+renodx::utils::data::ParallelFlatHashMap<uint64_t, uint32_t, std::shared_mutex> tonemap_layouts;
+thread_local std::vector<reshade::api::pipeline_layout_param> tonemap_layout_params;
+thread_local std::optional<uint32_t> pending_tonemap_root_parameter;
+std::shared_mutex tonemap_constants_mutex;
+ShaderInjectData tonemap_constants;
+std::atomic_bool logged_tonemap_bind = false;
+
+bool OnCreateTonemapLayout(
+    reshade::api::device* device,
+    uint32_t& param_count,
+    reshade::api::pipeline_layout_param*& params) {
+  using namespace reshade::api;
+  pending_tonemap_root_parameter.reset();
+  constexpr uint32_t ROOT_DWORD_LIMIT = 64u;
+  if (device->get_api() != device_api::d3d12 || params == nullptr || param_count == 0 || param_count > ROOT_DWORD_LIMIT) {
+    return false;
+  }
+
+  constexpr uint32_t TONEMAP_TEXTURE_REGISTER = 13u;
+  bool has_tonemap_texture = false;
+  bool has_constant_conflict = false;
+  uint64_t root_dwords = 0;
+  uint32_t insert_index = param_count;
+  const auto inspect_ranges = [&](auto ranges) {
+    for (const auto& range : ranges) {
+      if ((range.visibility & shader_stage::pixel) != shader_stage::pixel) continue;
+      if (range.type == descriptor_type::texture_shader_resource_view
+          && range.dx_register_space == 0u && range.dx_register_index <= TONEMAP_TEXTURE_REGISTER
+          && TONEMAP_TEXTURE_REGISTER - range.dx_register_index < range.count) {
+        has_tonemap_texture = true;
+      }
+      if (range.type == descriptor_type::constant_buffer
+          && range.dx_register_space == TONEMAP_CONSTANT_SPACE
+          && range.dx_register_index <= TONEMAP_CONSTANT_REGISTER
+          && TONEMAP_CONSTANT_REGISTER - range.dx_register_index < range.count) {
+        has_constant_conflict = true;
+      }
+    }
+  };
+  for (uint32_t index = 0; index < param_count; ++index) {
+    const auto& param = params[index];
+    switch (param.type) {
+      case pipeline_layout_param_type::descriptor_table:
+        ++root_dwords;
+        inspect_ranges(std::span(param.descriptor_table.ranges, param.descriptor_table.count));
+        break;
+      case pipeline_layout_param_type::push_constants:
+        root_dwords += param.push_constants.count;
+        if (param.push_constants.dx_register_space == TONEMAP_CONSTANT_SPACE
+            && param.push_constants.dx_register_index == TONEMAP_CONSTANT_REGISTER
+            && (param.push_constants.visibility & shader_stage::pixel) == shader_stage::pixel) return false;
+        break;
+      case pipeline_layout_param_type::push_descriptors:
+        root_dwords += 2u;
+        inspect_ranges(std::span(&param.push_descriptors, 1));
+        break;
+#if RESHADE_API_VERSION >= 20
+      case pipeline_layout_param_type::descriptor_table_with_flags:
+        ++root_dwords;
+        inspect_ranges(std::span(param.descriptor_table_with_flags.ranges, param.descriptor_table_with_flags.count));
+        break;
+#else
+      case pipeline_layout_param_type::push_descriptors_with_static_samplers:
+        if (index + 1 != param_count) return false;
+        insert_index = index;
+        break;
+#endif
+      default:
+        return false;
+    }
+  }
+  if (!has_tonemap_texture || has_constant_conflict || root_dwords + TONEMAP_DWORDS > ROOT_DWORD_LIMIT) return false;
+
+  tonemap_layout_params.assign(params, params + param_count);
+  tonemap_layout_params.insert(tonemap_layout_params.begin() + insert_index, TONEMAP_CONSTANTS);
+  pending_tonemap_root_parameter = insert_index;
+  params = tonemap_layout_params.data();
+  ++param_count;
+  return true;
+}
+
+void OnInitTonemapLayout(
+    reshade::api::device* device,
+    uint32_t param_count,
+    const reshade::api::pipeline_layout_param* params,
+    reshade::api::pipeline_layout layout) {
+  if (!pending_tonemap_root_parameter.has_value() || device->get_api() != reshade::api::device_api::d3d12
+      || layout.handle == 0 || params == nullptr || params != tonemap_layout_params.data()
+      || param_count != tonemap_layout_params.size()) return;
+  tonemap_layouts.insert_or_assign(layout.handle, *pending_tonemap_root_parameter);
+  pending_tonemap_root_parameter.reset();
+  reshade::log::message(reshade::log::level::info, "Toy Story 3 added tonemap root constants to a DX12 layout.");
+}
+
+void OnDestroyTonemapLayout(reshade::api::device*, reshade::api::pipeline_layout layout) {
+  tonemap_layouts.erase(layout.handle);
+}
+
+void SnapshotTonemapConstants() {
+  ShaderInjectData settings_snapshot;
+  {
+    const std::shared_lock lock(renodx::utils::mutex::global_mutex);
+    settings_snapshot = shader_injection;
+  }
+  const std::unique_lock lock(tonemap_constants_mutex);
+  tonemap_constants = settings_snapshot;
+}
+
+bool OnCreateTonemapPipeline(
+    reshade::api::device* device,
+    reshade::api::pipeline_layout layout,
+    uint32_t subobject_count,
+    const reshade::api::pipeline_subobject* subobjects) {
+  using namespace reshade::api;
+  if (device->get_api() != device_api::d3d12 || !tonemap_layouts.contains(layout.handle)) return false;
+
+  for (const auto& subobject : std::span(subobjects, subobject_count)) {
+    if (subobject.type != pipeline_subobject_type::pixel_shader) continue;
+    auto* shader = static_cast<shader_desc*>(subobject.data);
+    if (shader == nullptr || shader->code == nullptr || shader->code_size == 0) continue;
+    if (renodx::utils::hash::ComputeCRC32(static_cast<const uint8_t*>(shader->code), shader->code_size) != TONEMAP_SHADER) {
+      continue;
+    }
+    shader->code = __0x18C4B762.data();
+    shader->code_size = __0x18C4B762.size();
+    shader->entry_point = nullptr;
+    reshade::log::message(reshade::log::level::info, "Toy Story 3 replaced tonemap 0x18C4B762 on a compatible DX12 layout.");
+    return true;
+  }
+  return false;
+}
+
+void OnBindTonemapLayout(
+    reshade::api::command_list* cmd_list,
+    reshade::api::shader_stage stages,
+    reshade::api::pipeline_layout layout,
+    uint32_t first, uint32_t count, const reshade::api::descriptor_table* tables
+#if RESHADE_API_VERSION >= 20
+    , uint32_t, const uint32_t*
+#endif
+) {
+  using namespace reshade::api;
+  if (count != 0 || tables != nullptr || first != 0 || stages != shader_stage::all_graphics || layout.handle == 0) return;
+  uint32_t root_parameter;
+  if (!tonemap_layouts.if_contains(layout.handle, [&](const auto& entry) {
+        const auto& [handle, index] = entry;
+        root_parameter = index;
+      })) return;
+
+  ShaderInjectData constants;
+  {
+    const std::shared_lock lock(tonemap_constants_mutex);
+    constants = tonemap_constants;
+  }
+  cmd_list->push_constants(stages, layout, root_parameter, 0, TONEMAP_DWORDS, &constants);
+  if (!logged_tonemap_bind.load(std::memory_order_relaxed) && !logged_tonemap_bind.exchange(true, std::memory_order_relaxed)) {
+    reshade::log::message(reshade::log::level::info, "Toy Story 3 recorded tonemap constants at root-signature bind.");
+  }
+}
+
+void OnPresentTonemapConstants(
+    reshade::api::command_queue*, reshade::api::swapchain* swapchain,
+    const reshade::api::rect*, const reshade::api::rect*, uint32_t, const reshade::api::rect*) {
+  if (swapchain->get_device()->get_api() == reshade::api::device_api::d3d12) {
+    SnapshotTonemapConstants();
+  }
+}
 
 renodx::utils::settings::Settings settings = {
     new renodx::utils::settings::Setting{
@@ -258,22 +448,19 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
   switch (fdw_reason) {
     case DLL_PROCESS_ATTACH:
       if (!reshade::register_addon(h_module)) return FALSE;
-      custom_shaders.at(0x85BC6071).on_drawn = ray_blur::OnRayDrawn;
-      renodx::utils::state::use_snapshot = true;
-      reshade::register_event<reshade::addon_event::init_device>(ray_blur::OnInitDevice);
-      reshade::register_event<reshade::addon_event::destroy_device>(ray_blur::OnDestroyDevice);
       renodx::mods::swapchain::SetUseHDR10();
-      renodx::mods::shader::force_pipeline_cloning = true;
-      renodx::mods::shader::expected_constant_buffer_space = 50;
-      renodx::mods::shader::expected_constant_buffer_index = 13;
-      renodx::mods::shader::allow_multiple_push_constants = true;
-      renodx::mods::shader::use_root_signature_cbv = true;
+      for (const auto& [hash, shader] : renodx::mods::shader::CustomShaders{__ALL_CUSTOM_SHADERS}) {
+        if (hash == TONEMAP_SHADER) continue;
+        renodx::utils::shader::QueueCompileTimeReplacement(hash, shader.code);
+        renodx::utils::shader::QueueRuntimeReplacement(hash, shader.code);
+      }
 
-      renodx::mods::swapchain::expected_constant_buffer_index = 13;
-      renodx::mods::swapchain::expected_constant_buffer_space = 50;
+      renodx::mods::swapchain::expected_constant_buffer_index = TONEMAP_CONSTANT_REGISTER;
+      renodx::mods::swapchain::expected_constant_buffer_space = TONEMAP_CONSTANT_SPACE;
       renodx::mods::swapchain::force_borderless = false;
       renodx::mods::swapchain::prevent_full_screen = false;
       renodx::mods::swapchain::use_resource_cloning = true;
+      renodx::mods::swapchain::use_resource_cloning_dx12_only = true;
       renodx::utils::random::binds.push_back(&shader_injection.custom_random);
       renodx::mods::swapchain::swap_chain_proxy_vertex_shader = __swap_chain_proxy_vertex_shader_dx12;
       renodx::mods::swapchain::swap_chain_proxy_pixel_shader = __swap_chain_proxy_pixel_shader_dx12;
@@ -285,19 +472,33 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
           .aspect_ratio = renodx::mods::swapchain::SwapChainUpgradeTarget::BACK_BUFFER,
       });
 
+      reshade::register_event<reshade::addon_event::create_pipeline_layout>(OnCreateTonemapLayout);
+      reshade::register_event<reshade::addon_event::init_pipeline_layout>(OnInitTonemapLayout);
+      reshade::register_event<reshade::addon_event::destroy_pipeline_layout>(OnDestroyTonemapLayout);
+      reshade::register_event<reshade::addon_event::bind_descriptor_tables>(OnBindTonemapLayout);
       reshade::register_event<reshade::addon_event::init_swapchain>(OnInitSwapchain);
       break;
     case DLL_PROCESS_DETACH:
-      reshade::unregister_event<reshade::addon_event::init_device>(ray_blur::OnInitDevice);
-      reshade::unregister_event<reshade::addon_event::destroy_device>(ray_blur::OnDestroyDevice);
-      reshade::unregister_addon(h_module);
+      reshade::unregister_event<reshade::addon_event::present>(OnPresentTonemapConstants);
+      reshade::unregister_event<reshade::addon_event::bind_descriptor_tables>(OnBindTonemapLayout);
+      renodx::utils::pipeline::UnregisterOnCreateCallback(OnCreateTonemapPipeline);
+      reshade::unregister_event<reshade::addon_event::destroy_pipeline_layout>(OnDestroyTonemapLayout);
+      reshade::unregister_event<reshade::addon_event::init_pipeline_layout>(OnInitTonemapLayout);
+      reshade::unregister_event<reshade::addon_event::create_pipeline_layout>(OnCreateTonemapLayout);
       reshade::unregister_event<reshade::addon_event::init_swapchain>(OnInitSwapchain);
       break;
   }
   renodx::utils::random::Use(fdw_reason);
   renodx::utils::settings::Use(fdw_reason, &settings, &OnPresetOff);
   renodx::mods::swapchain::Use(fdw_reason, &shader_injection);
-  renodx::mods::shader::Use(fdw_reason, custom_shaders, &shader_injection);
+  renodx::utils::shader::Use(fdw_reason);
+  if (fdw_reason == DLL_PROCESS_ATTACH) {
+    SnapshotTonemapConstants();
+    renodx::utils::pipeline::RegisterOnCreateCallback(OnCreateTonemapPipeline);
+    reshade::register_event<reshade::addon_event::present>(OnPresentTonemapConstants);
+  } else if (fdw_reason == DLL_PROCESS_DETACH) {
+    reshade::unregister_addon(h_module);
+  }
 
   return TRUE;
 }
