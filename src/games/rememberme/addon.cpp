@@ -24,6 +24,7 @@ renodx::mods::shader::CustomShaders custom_shaders = {__ALL_CUSTOM_SHADERS};
 ShaderInjectData shader_injection;
 
 float current_settings_mode = 0;
+float base_wait_idle = 1.f;
 
 renodx::utils::settings::Settings settings = {
     new renodx::utils::settings::Setting{
@@ -193,16 +194,6 @@ renodx::utils::settings::Settings settings = {
         .parse = [](float value) { return value * 0.01f; },
     },
     new renodx::utils::settings::Setting{
-        .key = "FPSLimit",
-        .binding = &renodx::utils::swapchain::fps_limit,
-        .default_value = 60.f,
-        .label = "FPS Limit",
-        .section = "Display Output",
-        .min = 0.f,
-        .max = 500.f,
-        .parse = [](float value) { return value * 2.f; },
-    },
-    new renodx::utils::settings::Setting{
         .key = "GammaCorrection",
         .binding = &shader_injection.gamma_correction,
         .value_type = renodx::utils::settings::SettingValueType::INTEGER,
@@ -233,6 +224,18 @@ renodx::utils::settings::Settings settings = {
         },
         .is_visible = []() { return current_settings_mode == 1; },        
     },        
+    new renodx::utils::settings::Setting{
+        .key = "SwapChainDeviceProxyBaseWaitIdle",
+        .binding = &base_wait_idle,
+        .value_type = renodx::utils::settings::SettingValueType::INTEGER,
+        .default_value = 1.f,
+        .label = "Base Wait Idle",
+        .section = "Display Output",
+        .tooltip = "Waits for the source device to go idle. Changes apply after restarting the game.",
+        .labels = {"Off", "On"},
+        .is_global = true,
+        .is_visible = []() { return current_settings_mode == 1; },
+    },
     new renodx::utils::settings::Setting{
         .value_type = renodx::utils::settings::SettingValueType::BUTTON,
         .label = "Reset",
@@ -267,8 +270,7 @@ renodx::utils::settings::Settings settings = {
     },
     new renodx::utils::settings::Setting{
         .value_type = renodx::utils::settings::SettingValueType::TEXT,
-        .label = std::string("- Turn off external FPS Limiters, Use the one in the mod instead."
-        "\n- Set in-game 'Gamma' to '50%' (default)."),
+        .label = std::string("- Set in-game 'Gamma' to '50%' (default)."),
         .section = "About",
     },        
 };
@@ -305,10 +307,6 @@ void OnInitSwapchain(reshade::api::swapchain* swapchain, bool resize) {
   }
   
   fired_on_init_swapchain = true;
-}
-
-void OnInitEffectRuntime(reshade::api::effect_runtime*) {
-  reshade::set_config_value(nullptr, "GENERAL", "Disable", 1);
 }
 
 }  // namespace
@@ -361,17 +359,18 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
       });      
     
       reshade::register_event<reshade::addon_event::init_swapchain>(OnInitSwapchain);
-      reshade::register_event<reshade::addon_event::init_effect_runtime>(OnInitEffectRuntime);
       break;
     case DLL_PROCESS_DETACH:
       bloom::Use(fdw_reason);
-      reshade::unregister_event<reshade::addon_event::init_effect_runtime>(OnInitEffectRuntime);
       reshade::unregister_addon(h_module);
       reshade::unregister_event<reshade::addon_event::init_swapchain>(OnInitSwapchain);
       break;
   }
   renodx::utils::random::Use(fdw_reason);
   renodx::utils::settings::Use(fdw_reason, &settings, &OnPresetOff);
+  if (fdw_reason == DLL_PROCESS_ATTACH) {
+    renodx::mods::swapchain::device_proxy_wait_idle_source = (base_wait_idle == 1.f);
+  }
   renodx::mods::swapchain::Use(fdw_reason, &shader_injection);
   renodx::mods::shader::Use(fdw_reason, custom_shaders, &shader_injection);
   if (fdw_reason == DLL_PROCESS_ATTACH) {
