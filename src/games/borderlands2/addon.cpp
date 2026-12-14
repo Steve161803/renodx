@@ -7,6 +7,10 @@
 
 #include <array>
 
+#include <mutex>
+
+#include <Windows.h>
+
 #include <deps/imgui/imgui.h>
 #include <include/reshade.hpp>
 
@@ -14,12 +18,29 @@
 
 #include "../../mods/shader.hpp"
 #include "../../mods/swapchain.hpp"
+#include "../../utils/path.hpp"
 #include "../../utils/random.hpp"
 #include "../../utils/settings.hpp"
 #include "./shared.h"
 #include "./bloom/runtime.hpp"
 
 namespace {
+
+void SetEffectRuntimeDisabledByDefault(reshade::api::device*) {
+  static std::once_flag initialized;
+  std::call_once(initialized, []() {
+    size_t value_size = 0;
+    if (reshade::get_config_value(nullptr, "GENERAL", "Disable", nullptr, &value_size)) return;
+
+    // With no effect runtime, ReShade cannot flush this setting to disk.
+    const auto config_path = renodx::utils::path::GetReShadeBasePath() / L"ReShade.ini";
+    if (!config_path.is_absolute() || !WritePrivateProfileStringW(L"GENERAL", L"Disable", L"1", config_path.c_str())) {
+      reshade::log::message(reshade::log::level::warning, "Could not save [GENERAL] Disable=1 to ReShade.ini.");
+    }
+
+    reshade::set_config_value(nullptr, "GENERAL", "Disable", 1);
+  });
+}
 
 renodx::mods::shader::CustomShaders custom_shaders = {__ALL_CUSTOM_SHADERS};
 
@@ -371,9 +392,11 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
       });
 
       reshade::register_event<reshade::addon_event::init_swapchain>(OnInitSwapchain);
+      reshade::register_event<reshade::addon_event::init_device>(SetEffectRuntimeDisabledByDefault);
       break;
     case DLL_PROCESS_DETACH:
       bloom::Use(fdw_reason);
+      reshade::unregister_event<reshade::addon_event::init_device>(SetEffectRuntimeDisabledByDefault);
       reshade::unregister_addon(h_module);
       reshade::unregister_event<reshade::addon_event::init_swapchain>(OnInitSwapchain);
       break;
