@@ -1519,6 +1519,9 @@ static ProxySharedResourcePair CreateProxySharedResourcePair(
         case reshade::api::format::b8g8r8a8_unorm:
           compatibility_format = DXGI_FORMAT_B8G8R8A8_UNORM;
           break;
+        case reshade::api::format::b8g8r8x8_unorm:
+          compatibility_format = DXGI_FORMAT_B8G8R8X8_UNORM;
+          break;
         case reshade::api::format::r10g10b10a2_unorm:
           compatibility_format = DXGI_FORMAT_R10G10B10A2_UNORM;
           break;
@@ -1672,6 +1675,9 @@ static ProxySharedResourcePair CreateProxySharedResourcePair(
       switch (compatibility_format) {
         case DXGI_FORMAT_B8G8R8A8_UNORM:
           d3d9_format = D3DFMT_A8R8G8B8;
+          break;
+        case DXGI_FORMAT_B8G8R8X8_UNORM:
+          d3d9_format = D3DFMT_X8R8G8B8;
           break;
         case DXGI_FORMAT_R10G10B10A2_UNORM:
           d3d9_format = D3DFMT_A2B10G10R10;
