@@ -5,11 +5,11 @@
 
 #define ImTextureID ImU64
 
-// #define DEBUG_LEVEL_0
+#include <array>
 
-#define RENODX_FPS_LIMIT_HR_TIMER
+#include <mutex>
 
-#define RENODX_MODS_SWAPCHAIN_VERSION 2
+#include <Windows.h>
 
 #include <deps/imgui/imgui.h>
 #include <include/reshade.hpp>
@@ -18,15 +18,31 @@
 
 #include "../../mods/shader.hpp"
 #include "../../mods/swapchain.hpp"
+#include "../../utils/path.hpp"
 #include "../../utils/random.hpp"
 #include "../../utils/settings.hpp"
 #include "./shared.h"
+#include "./bloom/runtime.hpp"
 
 namespace {
 
-renodx::mods::shader::CustomShaders custom_shaders = {
-__ALL_CUSTOM_SHADERS,
-};
+void SetEffectRuntimeDisabledByDefault(reshade::api::device*) {
+  static std::once_flag initialized;
+  std::call_once(initialized, []() {
+    size_t value_size = 0;
+    if (reshade::get_config_value(nullptr, "GENERAL", "Disable", nullptr, &value_size)) return;
+
+    // With no effect runtime, ReShade cannot flush this setting to disk.
+    const auto config_path = renodx::utils::path::GetReShadeBasePath() / L"ReShade.ini";
+    if (!config_path.is_absolute() || !WritePrivateProfileStringW(L"GENERAL", L"Disable", L"1", config_path.c_str())) {
+      reshade::log::message(reshade::log::level::warning, "Could not save [GENERAL] Disable=1 to ReShade.ini.");
+    }
+
+    reshade::set_config_value(nullptr, "GENERAL", "Disable", 1);
+  });
+}
+
+renodx::mods::shader::CustomShaders custom_shaders = {__ALL_CUSTOM_SHADERS};
 
 ShaderInjectData shader_injection;
 
@@ -52,7 +68,7 @@ renodx::utils::settings::Settings settings = {
         .label = "Tone Mapper",
         .section = "Tone Mapping",
         .tooltip = "Sets the tone mapper type",
-        .labels = {"Vanilla", "Neutwo"},
+        .labels = {"Vanilla", "PsychoV"},
     },
     new renodx::utils::settings::Setting{
         .key = "ToneMapPeakNits",
@@ -83,32 +99,8 @@ renodx::utils::settings::Settings settings = {
         .tooltip = "Sets the brightness of UI and HUD elements in nits",
         .min = 48.f,
         .max = 500.f,
-        .is_visible = []() { return current_settings_mode == 2; },        
-    },      
-    new renodx::utils::settings::Setting{
-        .key = "ToneMapHueShift",
-        .binding = &shader_injection.tone_map_hue_shift,
-        .default_value = 0.f,
-        .label = "Hue Shift",
-        .section = "Tone Mapping",
-        .tooltip = "Hue-shift emulation strength.",
-        .min = 0.f,
-        .max = 100.f,
-        .is_enabled = []() { return shader_injection.tone_map_type >= 1; },
-        .parse = [](float value) { return value * 0.01f; },
-        .is_visible = []() { return current_settings_mode == 2; },
-    },
-    new renodx::utils::settings::Setting{
-        .key = "GammaCorrection",
-        .binding = &shader_injection.gamma_correction,
-        .value_type = renodx::utils::settings::SettingValueType::INTEGER,
-        .default_value = 1.f,
-        .label = "SDR EOTF Emulation",
-        .section = "Tone Mapping",
-        .tooltip = "Emulates a display EOTF.",
-        .labels = {"Off", "2.2", "BT.1886"},
-        .is_visible = []() { return current_settings_mode >= 1; },
-    },      
+        .is_visible = []() { return false; },        
+    },           
     new renodx::utils::settings::Setting{
         .key = "ColorGradeExposure",
         .binding = &shader_injection.tone_map_exposure,
@@ -158,39 +150,16 @@ renodx::utils::settings::Settings settings = {
         .parse = [](float value) { return value * 0.02f; },
     },
     new renodx::utils::settings::Setting{
-        .key = "ColorGradeHighlightSaturation",
-        .binding = &shader_injection.tone_map_highlight_saturation,
+        .key = "ColorGradeConeResponse",
+        .binding = &shader_injection.tone_map_cone_response,
         .default_value = 50.f,
-        .label = "Highlight Saturation",
+        .label = "Cone Response",
         .section = "Color Grading",
-        .tooltip = "Adds or removes highlight color.",
         .max = 100.f,
-        .is_enabled = []() { return shader_injection.tone_map_type > 0; },
-        .parse = [](float value) { return value * 0.02f; },
-        .is_visible = []() { return current_settings_mode == 1; },
-    },
-    new renodx::utils::settings::Setting{
-        .key = "ColorGradeBlowout",
-        .binding = &shader_injection.tone_map_blowout,
-        .default_value = 0.f,
-        .label = "Blowout",
-        .section = "Color Grading",
-        .tooltip = "Controls highlight desaturation due to overexposure.",
-        .max = 100.f,
-        .parse = [](float value) { return value * 0.01f; },
-    },
-    new renodx::utils::settings::Setting{
-        .key = "ColorGradeFlare",
-        .binding = &shader_injection.tone_map_flare,
-        .default_value = 0.f,
-        .label = "Flare",
-        .section = "Color Grading",
-        .tooltip = "Flare/Glare Compensation",
-        .max = 100.f,
-        .is_enabled = []() { return shader_injection.tone_map_type > 0; },
+        .is_enabled = []() { return shader_injection.tone_map_type > 0; },        
         .parse = [](float value) { return value * 0.02f; },
         .is_visible = []() { return current_settings_mode == 1; },        
-    },
+    },      
     new renodx::utils::settings::Setting{
         .key = "ColorGradeScene",
         .binding = &shader_injection.color_grade_strength,
@@ -203,25 +172,14 @@ renodx::utils::settings::Settings settings = {
         .parse = [](float value) { return value * 0.01f; },
     },
     new renodx::utils::settings::Setting{
-        .key = "SwapChainCustomColorSpace",
-        .binding = &shader_injection.swap_chain_custom_color_space,
-        .value_type = renodx::utils::settings::SettingValueType::INTEGER,
-        .default_value = 0.f,
-        .label = "Custom Color Space",
-        .section = "Color Grading",
-        .tooltip = "Selects output color space"
-                   "\nUS Modern for BT.709 D65."
-                   "\nJPN Modern for BT.709 D93."
-                   "\nUS CRT for BT.601 (NTSC-U)."
-                   "\nJPN CRT for BT.601 ARIB-TR-B9 D93 (NTSC-J)."
-                   "\nDefault: US CRT",
-        .labels = {
-            "US Modern",
-            "JPN Modern",
-            "US CRT",
-            "JPN CRT",
-        },
-    },
+      .key = "FxBloomFilter",
+      .binding = &bloom::mode,
+      .value_type = renodx::utils::settings::SettingValueType::INTEGER,
+      .default_value = 1.f,
+      .label = "Bloom Type",
+      .section = "Effects",
+      .labels = {"Vanilla", "Gaussian"},
+    },    
     new renodx::utils::settings::Setting{
       .key = "FxBloom",
       .binding = &shader_injection.custom_bloom,
@@ -250,6 +208,15 @@ renodx::utils::settings::Settings settings = {
       .parse = [](float value) { return value * 0.02f; },
     },    
     new renodx::utils::settings::Setting{
+        .key = "FxDithering",
+        .binding = &shader_injection.custom_dithering,
+        .default_value = 50.f,
+        .label = "Dithering",
+        .section = "Effects",
+        .max = 100.f,
+        .parse = [](float value) { return value * 0.02f; },
+    },
+    new renodx::utils::settings::Setting{
         .key = "FxFilmGrain",
         .binding = &shader_injection.custom_film_grain,
         .default_value = 0.f,
@@ -259,15 +226,36 @@ renodx::utils::settings::Settings settings = {
         .parse = [](float value) { return value * 0.01f; },
     },
     new renodx::utils::settings::Setting{
-        .key = "FPSLimit",
-        .binding = &renodx::utils::swapchain::fps_limit,
-        .default_value = 60.f,
-        .label = "FPS Limit",
-        .section = "FPS Limit",
-        .min = 30.f,
-        .max = 500.f,
-        .parse = [](float value) { return value * 2.f; },
-    },      
+        .key = "GammaCorrection",
+        .binding = &shader_injection.gamma_correction,
+        .value_type = renodx::utils::settings::SettingValueType::INTEGER,
+        .default_value = 1.f,
+        .label = "SDR EOTF Emulation",
+        .section = "Display Output",
+        .tooltip = "Emulates output decoding used on SDR displays.",
+        .labels = {"Off", "2.2", "BT.1886"},
+        .is_visible = []() { return current_settings_mode == 1; },        
+    },     
+    new renodx::utils::settings::Setting{
+        .key = "SwapChainCustomColorSpace",
+        .binding = &shader_injection.swap_chain_custom_color_space,
+        .value_type = renodx::utils::settings::SettingValueType::INTEGER,
+        .default_value = 0.f,
+        .label = "Custom Color Space",
+        .section = "Display Output",
+        .tooltip = "Selects output color space"
+                   "\nUS Modern for BT.709 D65."
+                   "\nJPN Modern for BT.709 D93."
+                   "\nUS CRT for BT.601 (NTSC-U)."
+                   "\nJPN CRT for BT.601 ARIB-TR-B9 D93 (NTSC-J).",
+        .labels = {
+            "US Modern",
+            "JPN Modern",
+            "US CRT",
+            "JPN CRT",
+        },
+        .is_visible = []() { return current_settings_mode == 1; },        
+    },        
     new renodx::utils::settings::Setting{
         .value_type = renodx::utils::settings::SettingValueType::BUTTON,
         .label = "Reset",
@@ -293,7 +281,7 @@ renodx::utils::settings::Settings settings = {
     },
     new renodx::utils::settings::Setting{
         .value_type = renodx::utils::settings::SettingValueType::BUTTON,
-        .label = "Github",
+        .label = "GitHub",
         .section = "About",
         .group = "button-line-1",
         .on_change = []() {
@@ -302,8 +290,7 @@ renodx::utils::settings::Settings settings = {
     },
     new renodx::utils::settings::Setting{
         .value_type = renodx::utils::settings::SettingValueType::TEXT,
-        .label = std::string("- Turn off Steam Overlay, And external FPS Limiters, Use the one in the mod instead.\n"
-        "- Set in-game 'GAMMA' to the Defaults."),
+        .label = std::string("- Set in-game 'GAMMA' to the Defaults."),
         .section = "About",
     },             
 };
@@ -318,9 +305,11 @@ void OnPresetOff() {
    renodx::utils::settings::UpdateSetting("ColorGradeContrast", 50.f);
    renodx::utils::settings::UpdateSetting("ColorGradeSaturation", 50.f);
    renodx::utils::settings::UpdateSetting("SwapChainCustomColorSpace", 0.f);
+   renodx::utils::settings::UpdateSetting("FxBloomFilter", 0.f);   
    renodx::utils::settings::UpdateSetting("FxBloom", 50.f);
    renodx::utils::settings::UpdateSetting("FxVignette", 50.f);
    renodx::utils::settings::UpdateSetting("FxLensFlare", 50.f);
+   renodx::utils::settings::UpdateSetting("FxDithering", 50.f);
    renodx::utils::settings::UpdateSetting("FxFilmGrain", 0.f);
 }
 
@@ -349,6 +338,7 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
   switch (fdw_reason) {
     case DLL_PROCESS_ATTACH:
       if (!reshade::register_addon(h_module)) return FALSE;
+      renodx::mods::swapchain::SetUseHDR10();
       renodx::mods::shader::force_pipeline_cloning = true;
       renodx::mods::shader::expected_constant_buffer_space = 50;
       renodx::mods::shader::expected_constant_buffer_index = 13;
@@ -361,10 +351,22 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
       renodx::mods::swapchain::force_screen_tearing = false;
       renodx::mods::swapchain::use_resource_cloning = true;
       renodx::mods::swapchain::set_color_space = false;
-      renodx::mods::swapchain::use_device_proxy = true;
-      renodx::utils::random::binds.push_back(&shader_injection.custom_random);
-      renodx::mods::swapchain::swap_chain_proxy_vertex_shader = __swap_chain_proxy_vertex_shader_dx11;
-      renodx::mods::swapchain::swap_chain_proxy_pixel_shader = __swap_chain_proxy_pixel_shader_dx11;
+      renodx::mods::swapchain::RequireOutputDevice(
+          reshade::api::device_api::d3d9, reshade::api::device_api::d3d12, true);
+      custom_shaders.emplace(0xBEAB7B04, renodx::mods::shader::CustomShader{
+          .crc32 = 0xBEAB7B04,
+          .on_draw = bloom::OnGather,
+      });
+      for (const auto shader_hash : std::array{0x86CFF8FEu, 0xDF5EEF02u}) {
+        custom_shaders.emplace(shader_hash, renodx::mods::shader::CustomShader{
+            .crc32 = shader_hash,
+            .on_draw = [](reshade::api::command_list* cmd_list) {
+              return bloom::OnBlur(cmd_list, shader_injection.tone_map_type > 0.f && shader_injection.custom_bloom > 0.f);
+            },
+        });
+      }
+      renodx::mods::swapchain::swap_chain_proxy_vertex_shader = __swap_chain_proxy_vertex_shader_dx12;
+      renodx::mods::swapchain::swap_chain_proxy_pixel_shader = __swap_chain_proxy_pixel_shader_dx12;
 
       renodx::mods::swapchain::resource_upgrade_infos.push_back({
           .old_format = reshade::api::format::b8g8r8a8_unorm,
@@ -387,16 +389,22 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
       });
                   
       reshade::register_event<reshade::addon_event::init_swapchain>(OnInitSwapchain);
+      reshade::register_event<reshade::addon_event::init_device>(SetEffectRuntimeDisabledByDefault);
       break;
     case DLL_PROCESS_DETACH:
+      bloom::Use(fdw_reason);
+      reshade::unregister_event<reshade::addon_event::init_device>(SetEffectRuntimeDisabledByDefault);
       reshade::unregister_addon(h_module);
       reshade::unregister_event<reshade::addon_event::init_swapchain>(OnInitSwapchain);
       break;
   }
-  renodx::utils::random::Use(fdw_reason);
+  renodx::utils::random::Use(fdw_reason, {&shader_injection.custom_random});
   renodx::utils::settings::Use(fdw_reason, &settings, &OnPresetOff);
   renodx::mods::swapchain::Use(fdw_reason, &shader_injection);
   renodx::mods::shader::Use(fdw_reason, custom_shaders, &shader_injection);
+  if (fdw_reason == DLL_PROCESS_ATTACH) {
+    bloom::Use(fdw_reason);
+  }
 
   return TRUE;
 }
