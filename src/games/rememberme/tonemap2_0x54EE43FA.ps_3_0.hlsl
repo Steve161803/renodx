@@ -67,9 +67,9 @@ float4 main(PS_IN i) : COLOR
 	r1.xy = r0.w * r1.xy;
 	r1.zw = (r1.xyxy * SceneCoordinate1ScaleBias.xyxy + SceneCoordinate1ScaleBias.xywz).zw;
 	r2.xy = (r1.xyxy * UVScaleBias.xyxy + UVScaleBias.wzzw).xy;
-	r3.xy = (r1.zwzw * SceneCoordinate2ScaleBias.xyxy + SceneCoordinate2ScaleBias.wzzw).xy;
-	r3.zw = (r1.xyxy * SceneCoordinate3ScaleBias.xyxy + SceneCoordinate3ScaleBias.xywz).zw;
-	r1.zw = (r1.xyxy * DNEScreenPositionScaleBias.xyxy + DNEScreenPositionScaleBias.xywz).zw;
+    r3.xy = (r1.zwzw * SceneCoordinate2ScaleBias.xyxy + SceneCoordinate2ScaleBias.wzzw).xy;
+    r3.zw = r1.zw * SceneCoordinate3ScaleBias.xy + SceneCoordinate3ScaleBias.wz;
+    r1.zw = r1.zw * DNEScreenPositionScaleBias.xy + DNEScreenPositionScaleBias.wz;
 	r4.xy = max(r3.xy, HalfResMaskRect.xy);
 	r3.xy = min(HalfResMaskRect.zw, r4.xy);
 	r2.zw = 0;
@@ -86,11 +86,7 @@ float4 main(PS_IN i) : COLOR
 	r3 = tex2D(FilterColor1Texture, r3.zwzw);
 	r3 = r3.zzxy * BloomTintAndScreenBlendThreshold.zzxy;
 	r3 = r3 * 4 * CUSTOM_BLOOM;
-	// r4.x = dot(r2.zwy, float3(0.300000012, 0.589999974, 0.109999999));
-	r4.x = dot(hdr_color, float3(0.300000012, 0.589999974, 0.109999999));
-	r4.x = r4.x * -3;
-	r4.x = exp2(r4.x);
-	r4.x = saturate(r4.x * BloomTintAndScreenBlendThreshold.w);
+	r4.x = ComputeBloomBlend(hdr_color, BloomTintAndScreenBlendThreshold.w);
 	// r2 = r3 * r4.x + r2;
 	hdr_color += r3.zwy * r4.x;
 	r3.xy = float4(0, 1, 0.5, -0.5).xy;
@@ -140,21 +136,21 @@ float4 main(PS_IN i) : COLOR
 
 	float3 sdr_color = renodx::color::srgb::DecodeSafe(r5.rgb);
 	float3 output_color = DisplayMap(hdr_color, hdr_color_tm, sdr_color);
+	output_color = LutWhiteClip(output_color, sdr_color, ColorGradingLUT);
 	r5.rgb = renodx::color::srgb::EncodeSafe(output_color);
 
-	r0.z = 4;
+	r0.xy = r1.zw * 4.0 + DNEImageGrainParameter.xy;
 	r1 = tex2D(DNEVignetTexture, r1.zwzw);
 	r0.z = saturate(dot(r1, DNEVignetMaskFactors));
 	r1.xyz = -r3.y + DNEVignetColor.xyz;
 	r1.xyz = r0.z * r1.xyz + 1;
 	r1.xyz = lerp(1.0, r1.xyz, CUSTOM_VIGNETTE);
-	if (FILM_GRAIN_TYPE == 0) {
+	if (FILM_GRAIN_TYPE == 1) {
 	  o.xyz = r5.xyz * r1.xyz;
 	  output_color = renodx::color::srgb::DecodeSafe(o.rgb);	
 	  float3 film_grain = FilmGrain(output_color, i.texcoord.xy, DNEImageGrainParameter.xy);
-	  o.rgb = renodx::color::srgb::EncodeSafe(film_grain);	
-	} else {	
-	  r0.xy = r1.zw * r0.z + DNEImageGrainParameter.xy;
+	  o.rgb = renodx::color::srgb::EncodeSafe(film_grain);
+    } else {
 	  r0 = tex2D(DNEImageGrainTexture, r0);
 	  r0.x = r0.x * 2 + -1;
 	  r0.x = r0.x * ImageAdjustments1.w * (CUSTOM_FILM_GRAIN_STRENGTH * 2.f);

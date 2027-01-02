@@ -37,10 +37,10 @@ float4 main(PS_IN i) : COLOR
 	r1.xyz = lerp(r2.xyz, r0.w, 0.800000012);
 	r3.xyz = UniformPixelScalars_0.z * r2.xyz + -r1.xyz;
 	r1.xyz = UniformPixelScalars_0.w * r3.xyz + r1.xyz;
-	r3.xyz = lerp(-0.00999999978, r1.xyz, r2.w);
+	r3.xyz = lerp(0.00999999978, r1.xyz, r2.w);
 	r1.xyz = float3(0.200000003, 0.00300000003, 0);
-	r1.xyz = r2.w * r1.xyz + float3(0.100000001, 0.00150000001, 0);
-	r1.xyz = r2.xyz * float3(0.0500000007, 0.0500000007, 0.0500000007) + r1.xyz;
+    r1.xyz = r2.w * r1.xyz + float3(0.100000001, 0.00150000001, 0);
+    r1.xyz = r2.xyz * float3(0.5, 0.0500000007, 0.0500000007) + r1.xyz;
 	r2.xyz = lerp(r3.xyz, r1.xyz, UniformPixelScalars_1.x);
 	r1.y = 1;
 	r3.xyz = lerp(UniformPixelVector_1.xyz, r1.y, r0.xyz);
